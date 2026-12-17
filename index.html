@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Little Flash Booth</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 0 16px 48px; text-align: center; min-height: 100vh;
+    font-family: Georgia, serif; color: #7d1128;
+    background-color: #fff8ef;
+    background-image: linear-gradient(#f9c9d266 1px, transparent 1px),
+                      linear-gradient(90deg, #f9c9d266 1px, transparent 1px);
+    background-size: 26px 26px;
+  }
+  header {
+    margin: 0 -16px 24px; padding: 18px 12px 30px; background: #ffc9d4;
+    -webkit-mask: radial-gradient(12px at 50% 0, #000 98%, #0000) 50% 100% / 24px 13px repeat-x,
+                  linear-gradient(#000 0 0) top / 100% calc(100% - 12px) no-repeat;
+    mask: radial-gradient(12px at 50% 0, #000 98%, #0000) 50% 100% / 24px 13px repeat-x,
+          linear-gradient(#000 0 0) top / 100% calc(100% - 12px) no-repeat;
+  }
+  h1 { font-weight: normal; font-size: 2.6rem; margin: 0; }
+  p { margin: 6px 0; }
+  h2 { font-weight: normal; margin-top: 40px; }
+  h3 { font: bold .75rem system-ui, sans-serif; letter-spacing: 2px; text-transform: uppercase; margin: 22px 0 0; }
+  .booth {
+    max-width: 480px; margin: auto; padding: 14px;
+    background: #cf2a30; border-radius: 120px 120px 18px 18px;
+    box-shadow: 0 10px 30px #0003;
+  }
+  .sign { color: #fff8ef; letter-spacing: 6px; padding: 14px 0; }
+  .screen {
+    position: relative; aspect-ratio: 4 / 3; background: #241a18;
+    border-radius: 10px; overflow: hidden;
+  }
+  video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+  #count {
+    position: absolute; inset: 0; display: grid; place-items: center;
+    font-size: 6rem; color: white; text-shadow: 0 2px 12px #000;
+  }
+  #flash { position: absolute; inset: 0; background: white; opacity: 0; pointer-events: none; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin: 12px 0; }
+  button, input {
+    font: inherit; border-radius: 30px; border: 2px solid #7d1128;
+    padding: 8px 16px; background: #fff8ef; color: #7d1128;
+  }
+  button { cursor: pointer; }
+  button.active { background: #7d1128; color: #fff8ef; }
+  button:disabled { opacity: .45; cursor: default; }
+  .big { background: #ffc9d4; font-weight: bold; }
+  #strip { width: 280px; max-width: 100%; box-shadow: 0 8px 24px #0004; margin-top: 8px; }
+  #gallery { display: flex; flex-wrap: wrap; gap: 16px; justify-content: center; }
+  #gallery figure { margin: 0; }
+  #gallery img { width: 130px; display: block; box-shadow: 0 4px 12px #0003; margin-bottom: 6px; }
+  #gallery button { padding: 4px 10px; font-size: .85rem; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Little Flash Booth</h1>
+    <p>snap it, style it, keep it</p>
+  </header>
+
+  <div class="booth">
+    <div class="sign">★ PHOTOS ★</div>
+    <div class="screen">
+      <video id="video" autoplay playsinline muted></video>
+      <div id="count"></div>
+      <div id="flash"></div>
+    </div>
+  </div>
+
+  <h3>Filter</h3><div class="row" id="filters"></div>
+  <h3>Photos per strip</h3><div class="row" id="counts"></div>
+  <h3>Strip style</h3><div class="row" id="frames"></div>
+  <h3>Background</h3><div class="row" id="backs"></div>
+  <div class="row"><label>Or use your own picture: <input type="file" id="own" accept="image/*"></label></div>
+  <div class="row">
+    <input id="caption" maxlength="24" placeholder="write a caption" aria-label="Caption">
+  </div>
+  <div class="row">
+    <button id="start" class="big">Turn on camera</button>
+    <button id="snap" class="big" disabled>Take photos</button>
+  </div>
+  <p id="message" role="status"></p>
+
+  <section id="result" hidden>
+    <h2>Your strip</h2>
+    <canvas id="strip"></canvas>
+    <div class="row">
+      <button id="save" class="big">Save to gallery</button>
+      <button id="download">Download</button>
+    </div>
+  </section>
+
+  <h2>Saved strips</h2>
+  <div id="gallery"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const W = 480, H = 360, PAD = 30;
+const clamp = v => Math.max(0, Math.min(255, v));
+
+// Each filter has a CSS version (live preview) and a pixel version (final photo)
+const FILTERS = {
+  Original: { css: 'none', px: (r, g, b) => [r, g, b] },
+  'B&W':    { css: 'grayscale(1) contrast(1.15)', px: (r, g, b) => {
+    const v = (0.3 * r + 0.59 * g + 0.11 * b - 128) * 1.15 + 128; return [v, v, v]; } },
+  Vintage:  { css: 'sepia(.8)', px: (r, g, b) => [
+    r * .51 + g * .62 + b * .15, r * .28 + g * .75 + b * .13, r * .22 + g * .43 + b * .30] },
+  Candy:    { css: 'saturate(1.3) hue-rotate(-10deg) brightness(1.08)', px: (r, g, b) => [
+    r * 1.12 + 12, g * 1.02 + 4, b * 1.1 + 12] },
+  Cool:     { css: 'saturate(.85) hue-rotate(10deg)', px: (r, g, b) => [r * .9, g, b * 1.15 + 6] }
+};
+// ---------- Patterns, all drawn with code ----------
+function random(seed) { return () => (seed = (seed * 16807) % 2147483647) / 2147483647; }
+
+function tile(size, color, draw) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const x = c.getContext('2d');
+  x.fillStyle = color; x.fillRect(0, 0, size, size);
+  if (draw) draw(x, random(7));
+  return c;
+}
+function dot(x, a, b, r, color) {
+  x.fillStyle = color; x.beginPath(); x.arc(a, b, r, 0, 7); x.fill();
+}
+function emoji(x, char, a, b, size) {
+  x.font = size + 'px serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillStyle = '#000'; x.fillText(char, a, b); x.textBaseline = 'alphabetic';
+}
+const scatter = (color, char, size) => () => tile(130, color, x => {
+  emoji(x, char, 34, 34, size); emoji(x, char, 98, 98, size);
+});
+
+const PATTERNS = {
+  Cherry:  scatter('#fff0e6', '🍒', 34),
+  Bows:    scatter('#d98a91', '🎀', 34),
+  Kisses:  scatter('#fff5f3', '💋', 44),
+  Flowers: scatter('#fde4e8', '🌸', 46),
+  Stars:   scatter('#7d1128', '⭐', 30),
+  Gingham: () => tile(40, '#fff8ef', x => {
+    x.fillStyle = '#cf2a3077'; x.fillRect(0, 0, 20, 40); x.fillRect(0, 0, 40, 20); }),
+  Stripes: () => tile(36, '#fff0f2', x => { x.fillStyle = '#ffc0cc'; x.fillRect(0, 0, 18, 36); }),
+  Leopard: () => tile(200, '#e0cfae', (x, rnd) => {
+    for (let gx = 0; gx < 5; gx++) for (let gy = 0; gy < 5; gy++) {
+      const a = gx * 40 + 12 + rnd() * 14, b = gy * 40 + 12 + rnd() * 14;
+      dot(x, a, b, 8, '#8a5a38');
+      x.strokeStyle = '#2b140c'; x.lineWidth = 6;
+      const start = rnd() * 6;
+      x.beginPath(); x.arc(a, b, 11, start, start + 2); x.stroke();
+      x.beginPath(); x.arc(a, b, 11, start + 3, start + 5); x.stroke();
+    }
+  }),
+  Paper: () => tile(300, '#d9cbb0', (x, rnd) => {
+    for (let i = 0; i < 2500; i++)
+      dot(x, rnd() * 300, rnd() * 300, rnd() * 1.6, rnd() > .5 ? '#8a775844' : '#ffffff55');
+  })
+};
+
+// ink = color of the caption text
+const FRAMES = {
+  Cream:  { fill: '#fff8ef', ink: '#7d1128' },
+  Red:    { fill: '#cf2a30', ink: '#fff8ef' },
+  Film:   { fill: '#1b1715', ink: '#fff8ef' },
+  Cherry: {}, Bows: {}, Kisses: {}, Gingham: {}, Leopard: {}, Flowers: {}
+};
+const BACKS = { None: 1, Paper: 1, Stripes: 1, Gingham: 1, Cherry: 1, Leopard: 1, Stars: 1, Kisses: 1 };
+const COUNTS = { '2': 2, '3': 3, '4': 4 };
+
+let filter = 'Original', frame = 'Cream', back = 'Paper', total = 4;
+let ownImage = null, shots = [], busy = false;
+
+function makeButtons(box, options, current, onPick) {
+  Object.keys(options).forEach(name => {
+    const b = document.createElement('button');
+    b.textContent = name;
+    if (name === current) b.className = 'active';
+    b.onclick = () => {
+      box.querySelectorAll('button').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      onPick(name);
+    };
+    box.appendChild(b);
+  });
+}
+makeButtons($('filters'), FILTERS, filter, n => { filter = n; $('video').style.filter = FILTERS[n].css; drawStrip(); });
+makeButtons($('frames'), FRAMES, frame, n => { frame = n; drawStrip(); });
+makeButtons($('backs'), BACKS, back, n => { back = n; ownImage = null; $('own').value = ''; drawStrip(); });
+makeButtons($('counts'), COUNTS, String(total), n => { total = COUNTS[n]; });
+$('own').onchange = () => {
+  const file = $('own').files[0];
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    ownImage = img;
+    $('backs').querySelectorAll('button').forEach(x => x.classList.remove('active'));
+    drawStrip();
+  };
+  img.onerror = () => { $('message').textContent = 'That file could not be opened. Try a JPG or PNG.'; };
+  img.src = URL.createObjectURL(file);
+};
+$('caption').oninput = drawStrip;
+
+// ---------- Camera ----------
+$('start').onclick = async () => {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+    $('video').srcObject = stream;
+    await $('video').play();
+    $('start').hidden = true;
+    $('snap').disabled = false;
+    $('message').textContent = '';
+  } catch (err) {
+    $('message').textContent = 'Camera blocked or not found. Allow camera access, and open this page in Chrome or Safari.';
+  }
+};
+
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+function grabPhoto() {
+  const video = $('video');
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  // crop the middle of the video to 4:3
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const sw = Math.min(vw, vh * W / H), sh = sw * H / W;
+  ctx.translate(W, 0); ctx.scale(-1, 1); // mirror, like a real booth
+  ctx.drawImage(video, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, W, H);
+  return c;
+}
+
+$('snap').onclick = async () => {
+  if (busy) return;
+  busy = true; $('snap').disabled = true; $('result').hidden = true;
+  shots = [];
+  const howMany = total;
+  for (let i = 0; i < howMany; i++) {
+    for (let n = 3; n > 0; n--) { $('count').textContent = n; await wait(800); }
+    $('count').textContent = '';
+    shots.push(grabPhoto());
+    $('flash').animate([{ opacity: 1 }, { opacity: 0 }], 400);
+    await wait(600);
+  }
+  busy = false; $('snap').disabled = false; $('snap').textContent = 'Retake';
+  $('result').hidden = false;
+  drawStrip();
+  $('result').scrollIntoView({ behavior: 'smooth' });
+};
+
+// ---------- Build the strip ----------
+function filtered(photo) {
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  ctx.drawImage(photo, 0, 0);
+  const img = ctx.getImageData(0, 0, W, H), d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const [r, g, b] = FILTERS[filter].px(d[i], d[i + 1], d[i + 2]);
+    d[i] = clamp(r); d[i + 1] = clamp(g); d[i + 2] = clamp(b);
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+function drawStrip() {
+  if (!shots.length || busy) return;
+  const sw = W + PAD * 2;
+  const sh = PAD + (H + PAD) * shots.length + 110;
+  const margin = (ownImage || back !== 'None') ? 90 : 0;
+  const c = $('strip');
+  c.width = sw + margin * 2;
+  c.height = sh + margin * 2;
+  const ctx = c.getContext('2d');
+
+  // background
+  if (ownImage) {
+    const scale = Math.max(c.width / ownImage.width, c.height / ownImage.height);
+    const w = ownImage.width * scale, h = ownImage.height * scale;
+    ctx.drawImage(ownImage, (c.width - w) / 2, (c.height - h) / 2, w, h);
+  } else if (margin) {
+    ctx.fillStyle = ctx.createPattern(PATTERNS[back](), 'repeat');
+    ctx.fillRect(0, 0, c.width, c.height);
+  }
+
+  // strip
+  const style = FRAMES[frame];
+  ctx.save();
+  ctx.translate(margin, margin);
+  ctx.shadowColor = '#0006'; ctx.shadowBlur = margin ? 25 : 0;
+  ctx.fillStyle = style.fill || ctx.createPattern(PATTERNS[frame](), 'repeat');
+  ctx.fillRect(0, 0, sw, sh);
+  ctx.shadowColor = 'transparent';
+
+  if (frame === 'Film') {
+    ctx.fillStyle = '#fff8ef';
+    for (let y = 10; y < sh - 110; y += 34) {
+      ctx.fillRect(7, y, 16, 20);
+      ctx.fillRect(sw - 23, y, 16, 20);
+    }
+  }
+  shots.forEach((s, i) => ctx.drawImage(filtered(s), PAD, PAD + i * (H + PAD)));
+
+  // caption, on a label so it stays readable on patterns
+  if (!style.fill) {
+    ctx.fillStyle = '#fff8efee';
+    ctx.fillRect(PAD, sh - 100, W, 82);
+  }
+  ctx.fillStyle = style.ink || '#7d1128';
+  ctx.textAlign = 'center';
+  ctx.font = 'italic 38px Georgia';
+  ctx.fillText($('caption').value || 'little flash booth', sw / 2, sh - 58, W - 20);
+  ctx.font = '22px Georgia';
+  ctx.fillText(new Date().toLocaleDateString(), sw / 2, sh - 28);
+  ctx.restore();
+}
+
+function downloadImage(url) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'photo-strip-' + Date.now() + '.png';
+  a.click();
+}
+$('download').onclick = () => downloadImage($('strip').toDataURL('image/png'));
+
+// ---------- Save for later (stored inside this browser) ----------
+const dbReady = new Promise((resolve, reject) => {
+  const req = indexedDB.open('flashBooth', 1);
+  req.onupgradeneeded = () => req.result.createObjectStore('strips', { keyPath: 'id', autoIncrement: true });
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = () => reject(req.error);
+});
+
+async function dbRun(mode, action) {
+  const db = await dbReady;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('strips', mode);
+    const req = action(tx.objectStore('strips'));
+    tx.oncomplete = () => resolve(req.result);
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+}
+
+async function showGallery() {
+  const items = await dbRun('readonly', s => s.getAll());
+  const box = $('gallery');
+  box.textContent = items.length ? '' : 'Nothing saved yet.';
+  items.reverse().forEach(item => {
+    const fig = document.createElement('figure');
+    const img = document.createElement('img');
+    img.src = item.image; img.alt = 'Saved photo strip';
+    const dl = document.createElement('button');
+    dl.textContent = 'Download';
+    dl.onclick = () => downloadImage(item.image);
+    const del = document.createElement('button');
+    del.textContent = 'Delete';
+    del.onclick = async () => {
+      if (!confirm('Delete this strip?')) return;
+      await dbRun('readwrite', s => s.delete(item.id));
+      showGallery();
+    };
+    fig.append(img, dl, del);
+    box.appendChild(fig);
+  });
+}
+
+$('save').onclick = async () => {
+  try {
+    await dbRun('readwrite', s => s.add({ image: $('strip').toDataURL('image/png') }));
+    $('message').textContent = 'Saved! Scroll down to see it.';
+    showGallery();
+  } catch (err) {
+    $('message').textContent = 'Could not save. Use Download instead.';
+  }
+};
+
+showGallery().catch(() => { $('gallery').textContent = 'Saving is not available in this browser.'; });
+</script>
+</body>
+</html>
